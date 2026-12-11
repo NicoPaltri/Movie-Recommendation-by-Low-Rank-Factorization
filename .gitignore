@@ -1,2 +1,5 @@
 #Pycache
 __pycache__/
+
+#Reports
+*.md
