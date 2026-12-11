@@ -5,6 +5,7 @@ import argparse
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
+from scipy.sparse.linalg import svds
 
 from M1_M2 import load_ratings, split_ratings
 
@@ -178,7 +179,68 @@ class MatrixFactorizationSGD:
 
 
 # ==========================================================
-# 2. GRID SEARCH (M4)
+# 2. ZERO-FILLED TRUNCATED SVD (COMPARISON EXPERIMENT)
+# ==========================================================
+
+def compare_zero_filled_svd(train, val, sgd_model, ranks=K_VALUES):
+    """Compare zero-filled SVD with SGD on identical warm-start validation rows.
+
+    This is a separate algorithm, not another initialization of SGD.
+    Only the training ratings populate the matrix; every unobserved cell is 0.
+    """
+
+    # Use the same user/movie universe as the fitted SGD model.
+    user_ids = sgd_model.user_ids
+    movie_ids = sgd_model.movie_ids
+    n_users, n_movies = len(user_ids), len(movie_ids)
+
+    # Build the dense zero-filled training matrix.
+    # Missing entries remain zero; validation/test ratings are NEVER inserted.
+    R_zero = np.zeros((n_users, n_movies), dtype=float)
+    train_users = user_ids.get_indexer(train["user_id"])
+    train_movies = movie_ids.get_indexer(train["movie_id"])
+    R_zero[train_users, train_movies] = train["rating"].to_numpy(dtype=float)
+
+    # Evaluate both algorithms on exactly the same known-user/known-movie
+    # validation ratings. This avoids mixing the comparison with cold starts.
+    val_users = user_ids.get_indexer(val["user_id"])
+    val_movies = movie_ids.get_indexer(val["movie_id"])
+    warm = (val_users >= 0) & (val_movies >= 0)
+    if not np.any(warm):
+        raise ValueError("No warm-start observations in validation.")
+
+    actual = val.loc[warm, "rating"].to_numpy(dtype=float)
+    sgd_rmse = sgd_model.rmse(val.loc[warm])
+
+    # Compute only the largest max(ranks) singular triplets, once.
+    # svds returns singular values in ascending order: reverse that order.
+    max_rank = max(ranks)
+    if max_rank >= min(R_zero.shape):
+        raise ValueError("All SVD ranks must be smaller than min(R_zero.shape).")
+    U, s, Vt = svds(R_zero, k=max_rank)
+    order = np.argsort(s)[::-1]
+    U, s, Vt = U[:, order], s[order], Vt[order, :]
+
+    results = []
+    for k in ranks:
+        # Rank-k approximation of the zero-filled matrix.
+        R_k = (U[:, :k] * s[:k]) @ Vt[:k, :]
+        pred = R_k[val_users[warm], val_movies[warm]]
+        pred = np.clip(pred, 1, 5)  # Same clipping as SGD's predict().
+        rmse = np.sqrt(np.mean((actual - pred) ** 2))
+        results.append({"Rank": k, "SVD_Validation_RMSE": rmse})
+
+    print("\n=== ZERO-FILLED TRUNCATED SVD ===")
+    print(f"Warm-start validation ratings: {np.sum(warm)} / {len(val)}")
+    print(pd.DataFrame(results).round(4).to_string(index=False))
+    print(f"\nSGD at k={sgd_model.k}: warm-start Validation RMSE = {sgd_rmse:.4f}")
+    print("Compare the SVD result at the same rank k with the SGD result above.")
+
+    return pd.DataFrame(results)
+
+
+# ==========================================================
+# 3. GRID SEARCH (M4)
 # ==========================================================
 
 def grid_search(train, val,
@@ -225,7 +287,7 @@ def grid_search(train, val,
 
 
 # ==========================================================
-# 3. MODEL SELECTION
+# 4. MODEL SELECTION
 # ==========================================================
 
 def best_hyperparameters(train, val, run_evaluation=False):
@@ -252,10 +314,10 @@ def best_hyperparameters(train, val, run_evaluation=False):
 
 
 # ==========================================================
-# 4. MAIN
+# 5. MAIN
 # ==========================================================
 
-def main(run_evaluation=False):
+def main(run_evaluation=False, run_svd_comparison=False):
 
     # Load and split dataset
     ratings = load_ratings()
@@ -284,6 +346,10 @@ def main(run_evaluation=False):
     print(f"Learning Rate:   {params['learning_rate']}")
     print(f"Best Epoch:      {params['best_epoch']}")
     print(f"Validation RMSE: {model.best_val_rmse:.4f}")
+
+    # Optional independent zero-filled SVD experiment.
+    if run_svd_comparison:
+        compare_zero_filled_svd(train, val, model)
 
     # --------------------------------------------------
     # Training and Validation RMSE across epochs
@@ -316,5 +382,11 @@ if __name__ == "__main__":
         help="Run Grid Search to optimize hyperparameters"
     )
 
+    parser.add_argument(
+        "--compare-svd",
+        action="store_true",
+        help="Compare SGD with zero-filled truncated SVD on validation"
+    )
+
     args = parser.parse_args()
-    main(run_evaluation=args.evaluate)
+    main(run_evaluation=args.evaluate, run_svd_comparison=args.compare_svd)
