@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 
-from baselines import load_ratings, split_ratings
+from M1_M2 import load_ratings, split_ratings
 
 
 # ==========================================================

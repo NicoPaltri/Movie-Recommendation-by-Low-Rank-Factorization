@@ -6,8 +6,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from baselines import load_ratings, split_ratings, BaselineRecommender
-from matrix_factorization import best_hyperparameters
+from M1_M2 import load_ratings, split_ratings, BaselineRecommender
+from M3_M4 import best_hyperparameters
 
 
 # ==========================================================
