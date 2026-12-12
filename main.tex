@@ -1,0 +1,354 @@
+\documentclass[11pt,a4paper]{article}
+
+% ----------------------------------------------------------
+% Packages
+% ----------------------------------------------------------
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[scaled=0.95]{helvet}          % upright sans-serif text font
+\renewcommand{\familydefault}{\sfdefault}
+\usepackage{amsmath,amssymb}
+\usepackage[a4paper,margin=2.4cm]{geometry}
+\usepackage[table]{xcolor}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{graphicx}
+\usepackage{caption}
+\usepackage{float}
+\usepackage{titlesec}
+\usepackage{enumitem}
+\usepackage{microtype}
+\usepackage[hidelinks]{hyperref}
+
+% ----------------------------------------------------------
+% Colors: light, high-contrast palette
+% ----------------------------------------------------------
+\definecolor{ink}{HTML}{111111}         % body text
+\definecolor{accent}{HTML}{1F3A5F}      % headings, captions
+\definecolor{rule}{HTML}{9AA5B1}        % table rules
+\definecolor{headbg}{HTML}{EEF1F4}      % table header background
+\definecolor{hl}{HTML}{DCEBFA}          % highlighted cells (light blue)
+\definecolor{keyred}{HTML}{B3261E}      % key sentences (red)
+
+\color{ink}
+\arrayrulecolor{rule}
+
+% Highlighted table cell: light blue background + bold
+\newcommand{\best}[1]{\cellcolor{hl}\textbf{#1}}
+% Table header row
+\newcommand{\headrow}{\rowcolor{headbg}}
+
+% No italics anywhere: emphasis becomes bold
+\renewcommand{\emph}[1]{\textbf{#1}}
+
+% ----------------------------------------------------------
+% Headings and captions
+% ----------------------------------------------------------
+\titleformat{\section}{\Large\bfseries\color{accent}}{}{0pt}{}
+\titleformat{\subsection}{\large\bfseries\color{accent}}{}{0pt}{}
+\titleformat{\paragraph}[runin]{\normalsize\bfseries\color{accent}}{}{0pt}{}[.]
+\titlespacing*{\section}{0pt}{18pt}{8pt}
+\titlespacing*{\subsection}{0pt}{12pt}{5pt}
+\titlespacing*{\paragraph}{0pt}{6pt}{0.6em}
+
+\captionsetup{
+  font={small,color=ink},
+  labelfont={bf,color=accent},
+  labelsep=period,
+  justification=justified,
+  singlelinecheck=true,
+  skip=6pt
+}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{6pt}
+\renewcommand{\arraystretch}{1.25}
+\setlist{itemsep=3pt,topsep=3pt}
+
+\pagestyle{empty}
+
+\begin{document}
+\thispagestyle{empty}
+
+% ==========================================================
+\section{M5 -- Rating prediction, Top-N ranking and scalability}
+% ==========================================================
+
+The grid search on the validation set selected the configuration $k = 20$, $\lambda = 0.1$, $\eta = 0.01$, with the best validation RMSE (0.9131) at epoch 48. Since these choices were made on the validation set, this value may be slightly optimistic. In this section we evaluate the model on the test set (10,000 ratings), which was never used for training or model selection, and compare it with the M2 baselines.
+
+\subsection{Evaluation protocol}
+
+We evaluate two tasks: predicting ratings and building a list of recommendations.
+\paragraph{Rating prediction}
+For each of the $n$ ratings in the test set, we compare the prediction $\hat r_{ui}$ with the true rating $r_{ui}$, using the same metrics as in M2. Writing $e_{ui} = r_{ui} - \hat r_{ui}$ for the prediction error:
+\[
+\mathrm{RMSE} = \sqrt{\frac{1}{n}\sum e_{ui}^2}, \qquad
+\mathrm{MAE} = \frac{1}{n}\sum |e_{ui}|, \qquad
+R^2 = 1 - \frac{\sum e_{ui}^2}{\sum (r_{ui}-\bar r)^2},
+\]
+where the sums run over the test ratings and $\bar r$ is their mean. RMSE and MAE are the typical size of the error, in rating points; RMSE penalizes large errors more. $R^2$ compares the squared error of the model with that of always predicting $\bar r$. RMSE remains the main metric, because it is the quantity minimized in training and used for model selection. The 17 test ratings of movies absent from training are discussed in M6.
+
+\paragraph{Top-N ranking}
+A real recommender must choose which unseen movies to suggest. For each user, the candidates are the movies of the training catalog that the user has not rated in training or validation. The model scores all candidates and recommends the 10 with the highest score. A movie is relevant if the user rated it at least 4 in the test set. Let $L_u$ be the list of 10 movies recommended to user $u$, $R_u$ the set of relevant movies of $u$, and $\mathcal{U}$ the set of users with at least one relevant movie. Then
+\[
+\mathrm{Recall@10} = \frac{1}{|\mathcal{U}|}\sum_{u\in\mathcal{U}} \frac{|L_u \cap R_u|}{|R_u|},
+\qquad
+\mathrm{HitRate@10} = \frac{\big|\{\,u\in\mathcal{U} : |L_u \cap R_u| \geq 1\,\}\big|}{|\mathcal{U}|},
+\]
+where $|L_u \cap R_u|$ is the number of relevant movies in the list of $u$. Recall@10 is the average fraction of relevant movies that the list finds; HitRate@10 is the fraction of users who receive at least one relevant movie. A candidate that is not in the test set is not necessarily a movie the user would dislike: we simply do not know. Both metrics are therefore pessimistic, and are mainly useful to compare models.
+
+\subsection{Rating prediction results}
+
+\begin{table}[htbp]
+\centering
+\begin{tabular}{lccccc}
+\toprule
+\headrow
+\textbf{Model} & \textbf{RMSE} & \textbf{MAE} & $\boldsymbol{R^2}$ & \textbf{Accuracy} & \textbf{Within\_1} \\
+\midrule
+Matrix factorization (SGD)   & \best{0.9134} & \best{0.7226} & \best{0.3562} & \best{0.4226} & \best{0.9005} \\
+User-item bias (regularized) & 0.9458 & 0.7511 & 0.3097 & 0.4006 & 0.8914 \\
+Sequential bias              & 0.9488 & 0.7507 & 0.3053 & 0.4052 & 0.8900 \\
+Item mean                    & 1.0321 & 0.8273 & 0.1781 & 0.3595 & 0.8606 \\
+User mean                    & 1.0476 & 0.8430 & 0.1531 & 0.3574 & 0.8562 \\
+Global mean                  & 1.1384 & 0.9582 & 0.0000 & 0.3343 & 0.8201 \\
+\bottomrule
+\end{tabular}
+\caption{Rating prediction on the test set. Highlighted: best value of each metric.}
+\label{tab:rating}
+\end{table}
+
+Matrix factorization is the best model on all metrics (Table~\ref{tab:rating}). Compared with the best baseline (user-item bias), it lowers RMSE by 3.4\% and MAE by 3.8\%, and raises $R^2$ by almost 5 percentage points. Most of the improvement over the global mean comes from the biases (RMSE $-0.19$). The interaction term $U_u^\top V_i$ adds a smaller improvement ($-0.03$), but it is the only part that personalizes the prediction. Test and validation RMSE are almost identical for both models (0.9134 vs 0.9131 for matrix factorization, 0.9458 vs 0.9463 for the baseline), so model selection shows no sign of optimism.
+
+\subsection{Top-N ranking results}
+
+\begin{table}[htbp]
+\centering
+\begin{tabular}{lcc}
+\toprule
+\headrow
+\textbf{Model} & \textbf{Recall@10} & \textbf{HitRate@10} \\
+\midrule
+Matrix factorization (SGD)   & 0.0417 & 0.2096 \\
+User-item bias (regularized) & \best{0.0576} & \best{0.2848} \\
+\bottomrule
+\end{tabular}
+\caption{Top-10 ranking on the test set (relevant movie: test rating $\geq 4$). Highlighted: best value of each metric.}
+\label{tab:ranking}
+\end{table}
+
+Of the 10,000 test ratings, 5,534 are relevant (rating $\geq 4$). We exclude 2 of them, because they involve movies absent from training, which the model could never recommend. The remaining relevant ratings belong to 892 users; the other 51 users have none and are not included in the metrics.
+
+With matrix factorization, on average 4.2\% of a user's relevant movies appear in their list, and 21\% of users find at least one. These values look low, but each user has about 6 relevant movies among about 1,500 candidates, and only 10 can be recommended. A random choice would reach a Recall below 1\% and a HitRate of about 4\%, so both models perform much better than chance.
+
+In the ranking task, however, the result is reversed: the bias baseline performs better, with 5.8\% Recall and 28\% HitRate (Table~\ref{tab:ranking}).
+
+\subsection{Reconstruction error and recommendation quality}
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{lccccc}
+\toprule
+\headrow
+\textbf{Model} & \textbf{Train RMSE} & \textbf{Val.\ RMSE} & \textbf{Test RMSE} & \textbf{Recall@10} & \textbf{HitRate@10} \\
+\midrule
+Matrix factorization (SGD)   & \best{0.7514} & \best{0.9131} & \best{0.9134} & 0.0417 & 0.2096 \\
+User-item bias (regularized) & 0.9207 & 0.9463 & 0.9458 & \best{0.0576} & \best{0.2848} \\
+\bottomrule
+\end{tabular}
+\caption{Reconstruction error on observed ratings and Top-10 ranking quality. The best model changes between the two groups of metrics.}
+\label{tab:recon}
+\end{table}
+
+Matrix factorization has the lower error on training, validation and test ratings, but gives worse recommendations (Table~\ref{tab:recon}). \textcolor{keyred}{\textbf{A lower reconstruction error on observed ratings therefore does not necessarily lead to better recommendations.}} Three reasons explain this result.
+
+\begin{enumerate}[leftmargin=*]
+\item \textbf{The bias baseline is not personalized.} In $\hat r_{ui} = \mu + b_u + b_i$, the term $b_u$ is the same for all candidates of user $u$, so it does not change the ranking. Every user therefore receives the same global ranking by $b_i$, without the movies already rated. With $\lambda = 10$, movies with few ratings are pulled towards zero, so the top of this ranking contains movies that are both well rated and widely watched. Relevant test ratings are concentrated on exactly these movies, so this simple strategy is hard to beat.
+
+\item \textbf{The two metrics look at different parts of the matrix.} RMSE uses only observed ratings, that is, movies the user chose to watch. Ranking needs a score for every unseen movie, where the model was never trained or evaluated. These missing entries are not random, so a model can be accurate on the observed entries and still be unreliable on the missing ones.
+
+\item \textbf{Matrix factorization fits the training data much more closely.} It has about 54,600 parameters against about 2,600 for the baseline, and its gap between training and test RMSE is 0.16, against 0.03. In SGD a movie is regularized only when one of its ratings is processed. Movies with few ratings are therefore weakly regularized and could receive extreme scores. In M6 we test whether this pushes them into the recommendation lists.
+\end{enumerate}
+
+\subsection{Runtime and memory}
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{cccccccc}
+\toprule
+\headrow
+\textbf{Fraction} & \textbf{Ratings} & $\boldsymbol{k=5}$ & $\boldsymbol{k=10}$ & $\boldsymbol{k=20}$ & $\boldsymbol{k=30}$ & \textbf{Model memory} & \textbf{Data memory} \\
+\headrow
+ & & \multicolumn{4}{c}{\textbf{Training time}} & ($k = 5 \to 30$) & \\
+\midrule
+25\%  & 20,000 & \best{1.42 s} & 1.44 s & 1.42 s & 1.49 s & 0.11 $\to$ 0.56 MiB & 0.76 MiB \\
+50\%  & 40,000 & \best{2.82 s} & 2.88 s & 2.86 s & 3.09 s & 0.11 $\to$ 0.59 MiB & 1.53 MiB \\
+100\% & 80,000 & \best{5.77 s} & 5.79 s & 5.89 s & 5.95 s & 0.12 $\to$ 0.61 MiB & 3.05 MiB \\
+\bottomrule
+\end{tabular}
+\caption{Training time (5 epochs, minimum of three interleaved runs) and memory usage (MiB) for different ranks and training-set sizes. Highlighted: the times with $k=5$ discussed in the text.}
+\label{tab:runtime}
+\end{table}
+
+\paragraph{Time}
+One SGD epoch processes each training rating once, at a cost proportional to $k$, so the cost is $O(|\Omega|\cdot k)$. Training time indeed grows linearly with the data: with $k = 5$ it goes from 1.42 s to 2.82 s to 5.77 s as the data doubles. The rank has a much smaller effect: from $k = 5$ to $k = 30$ the time increases by only 3--10\%, so the lines in Figure~\ref{fig:bench}(a) almost overlap. The reason is that each rating is processed in a Python loop, whose fixed cost is much larger than a dot product of length 30. The effect of $k$ would become visible only with much larger ranks or compiled code.
+
+\paragraph{Memory}
+The model stores $(m + n)(k + 1)$ numbers of 8 bytes, so its memory grows linearly with $k$: from 0.12 MiB ($k = 5$) to 0.61 MiB ($k = 30$) on the full training set. In all configurations it is smaller than the training data. This is the advantage of the low-rank representation: the full $943 \times 1{,}656$ matrix would have about 1.6 million cells (about 11.9 MiB), while the model stores at most about 80,000 numbers. On MovieLens 100K time and memory are negligible, but on larger datasets the linear cost in the number of ratings would become the limiting factor.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth]{benchmark_scaling.png}
+\caption{SGD training time (a) and memory usage (b) on MovieLens 100K for different ranks $k$ and training-set sizes (5 epochs, minimum of three interleaved runs).}
+\label{fig:bench}
+\end{figure}
+
+% ==========================================================
+\section{M6 -- Popularity bias, cold start and latent factors}
+% ==========================================================
+
+In M5, matrix factorization predicted ratings better but recommended worse than the bias baseline. To understand why, we study three aspects of the models: popularity bias, cold-start behaviour, and the interpretation of the latent factors.
+
+\subsection{Popularity bias}
+
+For each user we build the Top-10 list as in M5, and we measure the popularity of each recommended movie as its number of training ratings. We also compute the share of recommendations that come from the 166 most-rated movies (the top 10\% of the catalog), and the catalog coverage, that is, the fraction of movies recommended to at least one user.
+
+\begin{table}[htbp]
+\centering
+\small
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{lccccc}
+\toprule
+\headrow
+\textbf{Model} & \textbf{Mean pop.} & \textbf{Median pop.} & \textbf{Top-10\% share} & \textbf{Unique movies} & \textbf{Coverage} \\
+\midrule
+Matrix factorization (SGD)   & 105.3 & \best{83} & \best{37.0\%} & \best{268} & \best{16.2\%} \\
+User-item bias (regularized) & 178.3 & 166 & \best{68.5\%} & \best{53} & 3.2\% \\
+\bottomrule
+\end{tabular}
+\caption{Popularity and diversity of the Top-10 recommendations (popularity = number of training ratings; training catalog of 1,656 movies). Highlighted: values discussed in the text.}
+\label{tab:popularity}
+\end{table}
+
+The bias baseline is strongly concentrated on popular movies: 68.5\% of its recommendations come from the top 10\%, and across all 943 users it recommends only 53 different movies (3.2\% of the catalog). This confirms that it gives almost the same list to everyone. Matrix factorization is much more diverse: only 37\% of its recommendations come from the top 10\%, and it recommends 268 different movies, five times more (Table~\ref{tab:popularity}, Figure~\ref{fig:pop}).
+
+Its recommendations, however, are not obscure movies. Their median popularity is 83 ratings, well above the catalog average of about 48. The gap with the typical movie is even larger, because the distribution is skewed and most movies have fewer ratings than the average. The model therefore moves part of its recommendations from the most popular movies to moderately popular ones. The hypothesis of M5 is not confirmed: weakly regularized movies with few ratings do not end up in the lists. The lower Recall and HitRate come instead from this diversification, because relevant test ratings are concentrated on popular movies. The two models therefore represent a trade-off between ranking accuracy and diversity.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth]{popularity_bias.png}
+\caption{Popularity bias of the Top-10 recommendations: (a) share of recommendations coming from the 10\% most-rated movies; (b) fraction of the training catalog recommended to at least one user.}
+\label{fig:pop}
+\end{figure}
+
+\subsection{Cold start}
+
+A cold-start case is a test pair whose user or movie does not appear in training. Its latent vector does not exist, so $U_u^\top V_i$ cannot be computed, and both models fall back to the remaining terms (Table~\ref{tab:fallback}). We first check this on four artificial pairs.
+
+\begin{table}[htbp]
+\centering
+\begin{tabular}{llcc}
+\toprule
+\headrow
+\textbf{Case} & \textbf{Prediction used} & \textbf{SGD} & \textbf{Bias baseline} \\
+\midrule
+Known user / known movie & $\mu + b_u + b_i\ (+\,U_u^\top V_i)$ & 4.15 & 4.07 \\
+New user / known movie   & $\mu + b_i$ & 3.76 & 4.00 \\
+Known user / new movie   & $\mu + b_u$ & 3.63 & 3.60 \\
+New user / new movie     & $\mu$       & \best{3.53} & \best{3.53} \\
+\bottomrule
+\end{tabular}
+\caption{Fallback predictions for artificial cold-start pairs (user 189, movie 179; new user 944, new movie 1683). Highlighted: the two models coincide when only $\mu$ is available.}
+\label{tab:fallback}
+\end{table}
+
+When both are new, the two models give the same prediction, the global mean $\mu$. In the other cases the predictions differ because the biases differ. In matrix factorization, part of the user and movie effects is absorbed by the latent factors; in the baseline, the biases must explain the ratings alone.
+
+\begin{table}[htbp]
+\centering
+\begin{tabular}{lccc}
+\toprule
+\headrow
+\textbf{Case} & \textbf{Test ratings} & \textbf{SGD RMSE} & \textbf{Bias RMSE} \\
+\midrule
+Known user / known movie & 9,983 & 0.9125 & 0.9452 \\
+New user / known movie   & 0     & --     & --     \\
+\rowcolor{hl}
+Known user / new movie   & \textbf{17} & \textbf{1.3160} & \textbf{1.2239} \\
+New user / new movie     & 0     & --     & --     \\
+\bottomrule
+\end{tabular}
+\caption{Test RMSE by cold-start case. Highlighted: the only cold-start group present in the test set.}
+\label{tab:coldstart}
+\end{table}
+
+In our test set cold start is almost absent (Table~\ref{tab:coldstart}). There are no new users, because the split is stratified by user, and only 17 ratings (0.17\%) involve new movies, so their effect on M5 is negligible. On these ratings both models are much less accurate: their RMSE is 1.22--1.32, against 0.91--0.95 on known pairs, because no information about the movie is available. A possible reason is that movies with no training ratings are rarely watched and often rated below average, so $\mu + b_u$ overestimates them. The baseline is slightly better here, but 17 ratings are too few for a reliable conclusion.
+
+More generally, a model based only on ratings cannot personalize predictions for new users or movies, and can only fall back to means. Handling real cold start would require extra information, such as movie genres or user demographics, or a few initial ratings from new users.
+
+\subsection{Latent factors}
+
+Each movie is represented by a vector $V_i$ of $k = 20$ latent dimensions, hidden features learned from the ratings. Since SGD does not order them by importance, we take the first two (0 and 1) as an example and list the five movies with the highest and lowest values on each, with their genres.
+
+We do not expect these dimensions to match genres, for two reasons:
+\begin{enumerate}[leftmargin=*]
+\item The model never sees the genres: it only learns to predict ratings. Each factor therefore captures any pattern that helps predict them, and this pattern does not have to be a genre.
+\item The factors are not unique. If we rotate both $U$ and $V$ with the same orthogonal matrix $R$, the predictions do not change, since $(UR)(VR)^\top = U R R^\top V^\top = UV^\top$. The regularization penalty does not change either, because a rotation keeps the length of each row. So the model fixes the space spanned by the factors, but not the individual axes: a different random initialization could give different dimensions with the same accuracy. For this reason, a single dimension should not be interpreted on its own.
+\end{enumerate}
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{cllr}
+\toprule
+\headrow
+\textbf{Dim.} & \textbf{Movie} & \textbf{Genres} & \textbf{Value} \\
+\midrule
+\multirow{5}{*}{\shortstack{0\\highest}}
+ & I Know What You Did Last Summer (1997) & Horror, Mystery, Thriller & 0.670 \\
+ & The Postman (1997)                     & Drama                     & 0.646 \\
+ & The Preacher's Wife (1996)             & Drama                     & 0.636 \\
+ & Dirty Dancing (1987)                   & Musical, Romance          & 0.595 \\
+ & The Women (1939)                       & Comedy                    & 0.565 \\
+\midrule
+\multirow{5}{*}{\shortstack{0\\lowest}}
+ & Spice World (1997)                     & Comedy, Musical           & $-0.760$ \\
+ & Shooting Fish (1997)                   & Romance                   & $-0.710$ \\
+ & Mystery Science Theater 3000: The Movie (1996) & Comedy, Sci-Fi    & $-0.678$ \\
+ & Spawn (1997)                           & Action, Adventure, Sci-Fi, Thriller & $-0.638$ \\
+ & Fierce Creatures (1997)                & Comedy                    & $-0.567$ \\
+\midrule
+\multirow{5}{*}{\shortstack{1\\highest}}
+ & George of the Jungle (1997)            & Children's, Comedy        & 0.579 \\
+ & Jackie Brown (1997)                    & Crime, Drama              & 0.505 \\
+ & The Truman Show (1998)                 & Drama                     & 0.502 \\
+ & Species (1995)                         & Sci-Fi                    & 0.499 \\
+ & Timecop (1994)                         & Action, Sci-Fi            & 0.471 \\
+\midrule
+\multirow{5}{*}{\shortstack{1\\lowest}}
+ & Interview with the Vampire (1994)      & Drama, Horror             & $-0.646$ \\
+ & Serial Mom (1994)                      & Comedy, Crime, Horror     & $-0.523$ \\
+ & Gone Fishin' (1997)                    & Comedy                    & $-0.501$ \\
+ & Mallrats (1995)                        & Comedy                    & $-0.481$ \\
+ & The Wedding Singer (1998)              & Comedy, Romance           & $-0.478$ \\
+\bottomrule
+\end{tabular}
+\caption{Movies with the highest and lowest values on latent dimensions 0 and 1.}
+\label{tab:latent}
+\end{table}
+
+The results confirm this. Neither dimension corresponds to a genre (Table~\ref{tab:latent}): both extremes mix comedies, dramas, horror and science fiction. Dimension 0 may suggest a weak contrast between mainstream dramas and romances on one side and ironic or cult comedies on the other, but this reading is uncertain and does not apply to dimension 1.
+
+% ==========================================================
+\section{Conclusion}
+% ==========================================================
+
+More than 93\% of the MovieLens 100K rating matrix is empty, so a recommender must learn from a few observed ratings and treat the missing ones as unknown, not as zeros. The baselines showed that most of the predictable signal comes from simple effects: how generously a user rates, and how well a movie is rated in general. Low-rank matrix factorization, trained with SGD on the observed entries only, adds the interaction between users and movies and gives the lowest test error (RMSE 0.913 against 0.946 for the best baseline), with no sign of optimism from model selection.
+
+This advantage disappears in recommendation. In the Top-10 task the bias baseline wins (HitRate 28\% against 21\%), because it recommends the same popular, well-rated movies to everyone, and these are exactly the movies users most often rate highly in the test set. Matrix factorization produces more personalized lists, five times more diverse, but this protocol penalizes it.
+
+The guiding question of the project was: \textcolor{keyred}{\textit{``Does a lower reconstruction error on observed ratings necessarily produce better recommendations for unseen items?''}} \textbf{Our answer is negative. Reconstruction error measures accuracy on the observed entries, while recommending depends on how the model scores the missing ones, and these are not missing at random.} Both models also share the limits of rating-only methods: they cannot personalize for new users or movies, and their latent factors have no reliable interpretation. A recommender should therefore be evaluated on the task it is built for, ranking unseen items, and not only on how well it predicts the ratings we already observe.
+
+\end{document}
