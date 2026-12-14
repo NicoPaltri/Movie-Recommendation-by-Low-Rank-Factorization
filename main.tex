@@ -1,0 +1,565 @@
+\documentclass[10pt,a4paper]{article}
+
+% ----------------------------------------------------------
+% Packages
+% ----------------------------------------------------------
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[scaled=0.97]{helvet}
+\renewcommand{\familydefault}{\sfdefault}
+\usepackage[a4paper,left=2.6cm,right=2.6cm,top=2.4cm,bottom=2.4cm]{geometry}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{graphicx}
+\usepackage{caption}
+\usepackage{xcolor}
+\usepackage{colortbl}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage[colorlinks=true,linkcolor=accent,citecolor=accent,urlcolor=accent]{hyperref}
+
+\definecolor{navy}{RGB}{31,56,100}
+\definecolor{accent}{RGB}{38,96,170}
+\definecolor{headgray}{RGB}{238,240,244}
+\definecolor{bestgreen}{RGB}{212,238,210}
+\captionsetup{font=small,labelfont={bf,color=accent},labelsep=period,skip=5pt}
+\setlist{itemsep=1pt,topsep=3pt,parsep=0pt}
+\setlength{\parskip}{5pt}
+\setlength{\parindent}{0pt}
+\setlength{\textfloatsep}{7pt plus 2pt minus 2pt}
+\setlength{\floatsep}{8pt plus 2pt minus 2pt}
+\setlength{\intextsep}{6pt plus 2pt minus 2pt}
+
+% Sections numbered M1, ..., M6
+\renewcommand{\thesection}{M\arabic{section}}
+\renewcommand{\thesubsection}{\thesection.\arabic{subsection}}
+\titleformat{\section}{\Large\bfseries\color{navy}}{\thesection\ --}{0.4em}{}
+\titleformat{\subsection}{\normalsize\bfseries\color{navy}}{}{0pt}{}
+\titleformat{\paragraph}[runin]{\normalsize\bfseries\color{accent}}{}{0pt}{}[.]
+\titlespacing*{\section}{0pt}{14pt plus 3pt minus 2pt}{6pt}
+\titlespacing*{\subsection}{0pt}{9pt plus 2pt minus 1pt}{4pt}
+\titlespacing*{\paragraph}{0pt}{4pt}{0.6em}
+
+\newcommand{\best}[1]{\cellcolor{bestgreen}\textbf{#1}}
+\arrayrulecolor{navy!45}
+\renewcommand{\arraystretch}{1.12}
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\R}{\mathbb{R}}
+
+\begin{document}
+\begin{center}
+{\LARGE\bfseries\color{navy} Movie Recommendation by Low-Rank Factorization}\\[4pt]
+{\large\color{navy} Reconstruction Accuracy vs.\ Top-$N$ Ranking Quality}\\[6pt]
+{\small Project 14 --- Computational Linear Algebra for Large-Scale Problems}\\[8pt]
+{\normalsize Giulia Barbi (s376697) \quad Marina Dell'Estate (s371242) \quad Nicol\`o Paltrineri (s370609)}\\[2pt]
+{\small Politecnico di Torino --- December 2026}
+\end{center}
+\vspace{-4pt}
+
+% ==========================================================
+\section*{Introduction and research question}
+% ==========================================================
+
+\paragraph{Application context and the matrix completion problem}
+Modern recommender systems rely on historical user feedback to predict how much a user will appreciate unseen items. In the movie recommendation task, explicit user--movie interactions are represented as a partially observed rating matrix $R \in \R^{m\times n}$, where $m$ is the number of users, $n$ is the number of movies, and each known entry $r_{ui}\in\{1,\dots,5\}$ records the star rating assigned by user $u$ to movie $i$~\cite{harper}. Because users watch only a tiny fraction of the catalog, the set of observed pairs $\Omega\subset\{1,\dots,m\}\times\{1,\dots,n\}$ satisfies $|\Omega|\ll mn$. Unlike standard sparse matrices where unrecorded entries represent numerical zeros, a missing entry $(u,i)\notin\Omega$ does not mean dislike---it represents an unknown preference for a movie the user has not yet rated.
+
+\paragraph{From standard SVD to low-rank matrix completion}
+In classical linear algebra, the standard rank-$k$ approximation ($k\ll\min(m,n)$) of a complete matrix is the truncated Singular Value Decomposition (SVD). However, truncated SVD requires a complete matrix with no missing values. Applying truncated SVD to a rating matrix via zero imputation---replacing all missing entries with zeros to form a dense matrix $R_0$---minimizes the squared error across \emph{all} entries:
+\begin{equation}\label{eq:zerofill}
+\min_{\operatorname{rank}(X)\le k}\ \sum_{u=1}^{m}\sum_{i=1}^{n}\big((R_0)_{ui}-X_{ui}\big)^2 ,
+\end{equation}
+where $X_{ui}$ is the predicted entry for pair $(u,i)$. On rating matrices, over 90\% of entries in $R_0$ are artificial zeros; treating unrated movies as zero-star dislikes severely biases all predictions downward.
+
+Collaborative filtering---which relies solely on historical rating patterns rather than item metadata---avoids this distortion by formulating recommendation as low-rank matrix completion~\cite{candes,aggarwal}. Instead of filling missing entries with zeros, the model is fitted exclusively on the observed ratings $(u,i)\in\Omega$. Users and movies are represented in a shared $k$-dimensional latent space by factor matrices $U\in\R^{m\times k}$ and $V\in\R^{n\times k}$, whose rows $p_u^\top$ and $q_i^\top$ capture implicit preferences (e.g., genres, style, or tone). Adding baseline rating tendencies yields the prediction rule~\cite{koren}
+\begin{equation}\label{eq:pred}
+\hat r_{ui}=\mu+b_u+b_i+p_u^\top q_i ,
+\end{equation}
+where $\mu$ is the global average rating, $b_u\in\R$ captures user $u$'s rating generosity or strictness, $b_i\in\R$ captures movie $i$'s overall popularity/quality, and $p_u^\top q_i$ measures how well movie $i$ matches user $u$'s specific tastes. Learning these parameters on $\Omega$ with L2 regularization (detailed in Section~\ref{sec:m3}) reduces storage from $O(mn)$ to $O\big((m+n)(k+1)\big)$ parameters.
+
+\paragraph{Guiding research question} \emph{Does a lower reconstruction error on observed ratings necessarily produce better recommendations for unseen movies?}
+During training and validation, matrix factorization models minimize Root Mean Squared Error (RMSE) on observed ratings $(u,i)\in\Omega$. In practice, however, a recommender system must rank unseen candidate movies $(u,j)\notin\Omega$ to build a personalized Top-$N$ list. Observed ratings are Missing Not At Random (MNAR), meaning users mostly watch and rate popular movies or titles aligned with their existing tastes. Due to this, low numerical error on $\Omega$ does not automatically guarantee accurate ranking of unseen items. We investigate this question by evaluating rating accuracy, Top-$N$ ranking quality, scalability, and recommendation diversity.
+
+% ==========================================================
+\section{Matrix sparsity and data partitioning}\label{sec:m1}
+% ==========================================================
+
+\subsection{Dataset structure, sparsity, and reproducibility setup}
+We evaluate all models on the MovieLens 100K dataset~\cite{harper}, containing 100{,}000 integer ratings $r_{ui}\in\{1,2,3,4,5\}$ from $m=943$ users on $n=1{,}682$ movies, with at least 20 ratings per user. All experiments are implemented in Python~3.13 (NumPy, pandas, SciPy, scikit-learn and Matplotlib) with a fixed random seed (\code{seed = 42}) for full reproducibility; the code, exact package versions and hardware are reported in the repository~\cite{repo} and in the \emph{Reproducibility} section at the end of this report.
+
+Representing the ratings in $R\in\R^{943\times1682}$ yields 1{,}586{,}126 possible entries. Table~\ref{tab:sparsity} summarizes observed entries $|\Omega|$, distinct rated movies, density $|\Omega|/(mn)$, and sparsity $1-|\Omega|/(mn)$ across the full dataset and its splits. Because over 93.7\% of $R$ is unobserved, our pipeline avoids dense zero-filled representations and operates exclusively on observed rating triples $(u,i,r_{ui})$.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{lrrrr}
+\toprule
+\rowcolor{headgray}Partition & Observed ($|\Omega|$) & Rated movies & Density (\%) & Sparsity (\%)\\
+\midrule
+Full dataset & 100{,}000 & 1{,}682 & 6.30 & 93.70\\
+Training set (80\%) & 80{,}000 & 1{,}656 & 5.04 & 94.96\\
+Validation set (10\%) & 10{,}000 & 1{,}255 & 0.63 & 99.37\\
+Test set (10\%) & 10{,}000 & 1{,}253 & 0.63 & 99.37\\
+\bottomrule
+\end{tabular}
+\caption{Observed entries, rated movies, density, and sparsity of the MovieLens 100K matrix ($943\times1{,}682=1{,}586{,}126$ total entries) across data partitions.}\label{tab:sparsity}
+\end{table}
+
+\subsection{User-stratified splitting and cold-start analysis}
+To prevent data leakage, we partition the 100{,}000 ratings into disjoint training (80\%, 80{,}000), validation (10\%, 10{,}000), and test (10\%, 10{,}000) sets using \code{seed = 42}. The split is stratified by user ID: since every user has at least 20 ratings (whereas many niche movies have only a few), user stratification guarantees that all 943 users appear in training, validation, and test sets, enabling per-user Top-$N$ evaluation in Section~\ref{sec:m5}. The test set is never used for training or model selection and is reserved for the final evaluation in \hyperref[sec:m5]{M5}.
+
+Because movies are not stratified, rarely rated titles can fall entirely outside $\Omega_{\text{train}}$, creating cold-start cases. Table~\ref{tab:coldstart} classifies all validation and test ratings into four cases: \emph{warm} (both user and movie in $\Omega_{\text{train}}$), \emph{new user}, \emph{new item}, and \emph{both new}. User stratification eliminates new-user cases (0\%), while 26 of the 1{,}682 movies have no ratings in $\Omega_{\text{train}}$, producing 11 validation (0.11\%) and 17 test (0.17\%) new-item ratings. For these unseen movies, predictions fall back to $\mu+b_u$, as analyzed in Section~\ref{sec:m6}.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{lcccc}
+\toprule
+\rowcolor{headgray}Evaluation split & Warm & New user & New item & Both new\\
+\midrule
+Validation (10{,}000 ratings) & 9{,}989 (99.89\%) & 0 (0.00\%) & 11 (0.11\%) & 0 (0.00\%)\\
+Test (10{,}000 ratings) & 9{,}983 (99.83\%) & 0 (0.00\%) & 17 (0.17\%) & 0 (0.00\%)\\
+\bottomrule
+\end{tabular}
+\caption{Distribution of warm and cold-start ratings in the validation and test sets.}\label{tab:coldstart}
+\end{table}
+
+% ==========================================================
+\section{Baseline models and evaluation metrics}\label{sec:m2}
+% ==========================================================
+
+Before introducing latent factor interactions ($p_u^\top q_i$), we build five reference models (baselines) on $\Omega_{\text{train}}$. They measure how accurately ratings can be predicted from global averages and general user or movie tendencies alone, providing a benchmark to quantify the added value of matrix factorization.
+
+\subsection{Baseline predictors}
+Let $\Omega_u$ denote the set of movies rated by user $u$ in $\Omega_{\text{train}}$ (with count $|\Omega_u|$), and let $\Omega_i$ denote the set of users who rated movie $i$ in $\Omega_{\text{train}}$ (with count $|\Omega_i|$). We evaluate five baselines fitted on $\Omega_{\text{train}}$, ordered from simple averages to regularized joint biases:
+\begin{enumerate}
+\item \textbf{Global average} (\code{global\_mean}): predicts the overall training mean $\hat r_{ui}=\mu\approx3.53$ for every pair, ignoring user and movie identity.
+\item \textbf{User and item averages} (\code{user\_mean}, \code{item\_mean}): capture one marginal effect at a time: \code{user\_mean} predicts user $u$'s average rating $\hat r_{ui}=\bar r_u$ (rating generosity or strictness), whereas \code{item\_mean} predicts movie $i$'s average rating $\hat r_{ui}=\bar r_i$ (overall movie quality).
+\item \textbf{Unregularized sequential bias} (\code{bias\_sequential}): combines both effects additively as $\hat r_{ui}=\mu+b_u^{\text{seq}}+b_i^{\text{seq}}$ in two separate steps. First, each movie offset is set to $b_i^{\text{seq}}=\bar r_i-\mu$; second, each user offset is computed as the mean residual over $i\in\Omega_u$:
+\begin{equation}
+b_u^{\text{seq}}=\frac{1}{|\Omega_u|}\sum_{i\in\Omega_u}\big(r_{ui}-(\mu+b_i^{\text{seq}})\big).
+\end{equation}
+Without regularization, movies with very few ratings can receive noisy, extreme offsets.
+\item \textbf{Regularized joint bias via ALS} (\code{user\_item\_bias}): estimates $b_u$ and $b_i$ simultaneously under L2 regularization~\cite{koren}:
+\begin{equation}\label{eq:biasobj}
+\min_{b_u,\,b_i}\ \sum_{(u,i)\in\Omega_{\text{train}}}(r_{ui}-\mu-b_u-b_i)^2+\lambda_b\Big(\sum_{u=1}^m b_u^2+\sum_{i=1}^n b_i^2\Big),
+\end{equation}
+with $\lambda_b=10$. Starting from $b_u^{(0)}=b_i^{(0)}=0$, we solve Eq.~\eqref{eq:biasobj} via Alternating Least Squares (ALS), alternating for 15 iterations between fixing $b_i^{(t)}$ and fixing $b_u^{(t+1)}$:
+\begin{equation}
+b_u^{(t+1)}=\frac{\sum_{i\in\Omega_u}\big(r_{ui}-\mu-b_i^{(t)}\big)}{|\Omega_u|+\lambda_b},\qquad
+b_i^{(t+1)}=\frac{\sum_{u\in\Omega_i}\big(r_{ui}-\mu-b_u^{(t+1)}\big)}{|\Omega_i|+\lambda_b}.
+\end{equation}
+Adding $\lambda_b$ to the denominator acts as a damping term that shrinks biases toward zero when $|\Omega_u|$ or $|\Omega_i|$ is small, while letting the empirical offset dominate when many ratings are observed.
+\end{enumerate}
+\textbf{Edge-case handling (clipping and unseen entities).} Every prediction $\hat r_{ui}$ is clipped to the valid star interval $[1,5]$. When an evaluation pair involves a user or movie absent from $\Omega_{\text{train}}$, its unknown bias defaults to zero, yielding three fallbacks: $\mu+b_u$ (unseen movie), $\mu+b_i$ (unseen user), and $\mu$ (both unseen).
+
+\subsection{Rating prediction metrics}
+In our pipeline, the same evaluation procedure is applied first to the validation set ($\Omega_{\text{val}}$) for model comparison and hyperparameter tuning, and later to the held-out test set ($\Omega_{\text{test}}$) for final assessment. Letting $\Omega_{\text{eval}}$ denote whichever evaluation set is being scored, we compare the clipped predictions $\hat r_{ui}$ against the true ratings $r_{ui}$ using five metrics:
+\begin{itemize}
+\item \textbf{Root Mean Squared Error} (RMSE), the square root of the average squared prediction error in star units (lower is better):
+\begin{equation}\label{eq:rmse}
+\mathrm{RMSE}=\sqrt{\frac{1}{|\Omega_{\text{eval}}|}\sum_{(u,i)\in\Omega_{\text{eval}}}(r_{ui}-\hat r_{ui})^2}.
+\end{equation}
+Because errors are squared before averaging, RMSE penalizes large mistakes heavily. We use it as our primary selection metric because it directly matches the squared-error objective minimized during training.
+\item \textbf{Mean Absolute Error} (MAE), the average absolute distance between predicted and true ratings in star units (lower is better): $\mathrm{MAE}=\frac{1}{|\Omega_{\text{eval}}|}\sum_{(u,i)\in\Omega_{\text{eval}}}|r_{ui}-\hat r_{ui}|$. Unlike RMSE, MAE weights all errors linearly, providing a direct measure of the typical star deviation.
+\item \textbf{Coefficient of determination} ($R^2$), the proportion of rating variance in $\Omega_{\text{eval}}$ explained by the model compared to a trivial predictor that always outputs the evaluation average $\bar r_{\text{eval}}$ (higher is better):
+\begin{equation}
+R^2=1-\frac{\sum_{(u,i)\in\Omega_{\text{eval}}}(r_{ui}-\hat r_{ui})^2}{\sum_{(u,i)\in\Omega_{\text{eval}}}(r_{ui}-\bar r_{\text{eval}})^2}.
+\end{equation}
+A value of $R^2=1$ indicates perfect predictions, whereas $R^2\approx0$ means the model performs no better than predicting the constant mean (as seen for \code{global\_mean}).
+\item \textbf{Exact star accuracy} (Accuracy): because actual ratings are whole stars from 1 to 5, we round each continuous prediction to the nearest integer star, $\operatorname{rint}(\hat r_{ui})$, and compute the fraction of exact matches, $\frac{1}{|\Omega_{\text{eval}}|}\sum\mathbb{I}\big(\operatorname{rint}(\hat r_{ui})=r_{ui}\big)$ (higher is better), where $\mathbb{I}(\cdot)$ equals 1 if the condition holds and 0 otherwise.
+\item \textbf{Tolerance accuracy} (Within\_1): using the same rounded predictions, the fraction of cases where the predicted star rating is within $\pm1$ star of the true rating, $\frac{1}{|\Omega_{\text{eval}}|}\sum\mathbb{I}\big(|\operatorname{rint}(\hat r_{ui})-r_{ui}|\le1\big)$. This metric captures whether a prediction stays close to the user's true preference even when it misses the exact star.
+\end{itemize}
+
+\subsection{Validation results and stability across splits}
+Table~\ref{tab:baselines} reports validation performance on our primary split (\code{seed = 42}) alongside the mean and standard deviation across five independent user-stratified splits (seeds 42--46).
+
+\begin{table}[h]
+\centering\small
+\setlength{\tabcolsep}{4pt}
+\resizebox{\textwidth}{!}{\begin{tabular}{lccccc|cc}
+\toprule
+\rowcolor{headgray}& \multicolumn{5}{c|}{Primary split (seed $=42$)} & \multicolumn{2}{c}{5-seed summary (42--46)}\\
+\rowcolor{headgray}Baseline model & RMSE & MAE & $R^2$ & Accuracy & Within\_1 & RMSE (mean $\pm$ std) & MAE (mean $\pm$ std)\\
+\midrule
+\code{user\_item\_bias} ($\lambda_b=10$) & \best{0.9463} & \best{0.7506} & \best{0.3060} & 0.4056 & \best{0.8934} & \best{0.9430 $\pm$ 0.0082} & \best{0.7467 $\pm$ 0.0072}\\
+\code{bias\_sequential} & 0.9518 & \best{0.7506} & 0.2979 & \best{0.4101} & 0.8907 & 0.9480 $\pm$ 0.0087 & \best{0.7467 $\pm$ 0.0072}\\
+\code{item\_mean} & 1.0322 & 0.8239 & 0.1742 & 0.3619 & 0.8618 & 1.0250 $\pm$ 0.0110 & 0.8156 $\pm$ 0.0095\\
+\code{user\_mean} & 1.0476 & 0.8421 & 0.1494 & 0.3599 & 0.8518 & 1.0435 $\pm$ 0.0052 & 0.8368 $\pm$ 0.0051\\
+\code{global\_mean} & 1.1360 & 0.9550 & $-$0.0002 & 0.3437 & 0.8239 & 1.1286 $\pm$ 0.0061 & 0.9467 $\pm$ 0.0059\\
+\bottomrule
+\end{tabular}}
+\caption{Baseline performance on the validation set (10{,}000 ratings) for the primary split (seed $=42$) and across five stratified splits (seeds $=42$--$46$), ordered by validation RMSE.}\label{tab:baselines}
+\end{table}
+
+\paragraph{From global average to single-bias models} Predicting the constant global mean (\code{global\_mean}) yields a validation RMSE of 1.1360 and explains none of the rating variance ($R^2\approx0$; the slightly negative value arises because the training mean differs from the validation mean). Accounting for a single bias immediately reduces error by roughly 8--9\%: \code{user\_mean} lowers RMSE to 1.0476, while \code{item\_mean} reaches 1.0322, showing that overall movie quality is slightly more informative than individual user generosity.
+
+\paragraph{Combining biases and the effect of regularization} Combining both effects brings RMSE to about 0.95 ($-16.7\%$ for \code{user\_item\_bias} compared to \code{global\_mean}), raises $R^2$ to 0.3060, and brings Within\_1 from 82.39\% to 89.34\%. Between the two joint models, regularized ALS (\code{user\_item\_bias}) improves upon unregularized \code{bias\_sequential} in RMSE and $R^2$ on both the primary split (0.9463 vs.\ 0.9518 RMSE) and the five-seed average ($0.9430\pm0.0082$ vs.\ $0.9480\pm0.0087$), with identical MAE, while \code{bias\_sequential} retains only a small edge on integer-rounded Accuracy (0.4101 vs.\ 0.4056). The ordering of the models by RMSE is the same on each of the five splits, confirming that this ranking is robust to the choice of split.
+
+\paragraph{Why baselines are not enough} Despite its strong rating accuracy, \code{user\_item\_bias} predicts $\hat r_{ui}=\mu+b_u+b_i$ without any user--item interaction term. Because $b_u$ adds the same constant shift to every movie for user $u$, the score gap between any two movies $i$ and $k$ simplifies to $b_i-b_k$, inducing the exact same ranking for all users. Personalizing recommendations requires introducing the latent interaction term $p_u^\top q_i$ in Section~\ref{sec:m3}.
+
+% ==========================================================
+\section{Low-rank matrix factorization}\label{sec:m3}
+% ==========================================================
+
+\subsection{Model and regularized objective}
+Mean-based baselines capture overall tendencies in user ratings and movie popularity, but they cannot fully express user--item interactions. We therefore model each user and movie by a vector of $k$ latent factors learned from the observed ratings. Let $U\in\R^{m\times k}$ and $V\in\R^{n\times k}$ denote the factor matrices, whose rows are $p_u^\top$ and $q_i^\top$, respectively; here $m$ and $n$ count users and movies represented in the training data. Following biased matrix factorization~\cite{koren}, the prediction for user $u$ and movie $i$ is Eq.~\eqref{eq:pred}, where $\mu$ is the mean training rating; $b_u$ and $b_i$ capture user- and movie-specific deviations; and the inner product models their latent interaction. Because unobserved matrix entries represent unknown ratings, not zeros, training uses only observed pairs $\Omega_{\text{train}}=\{(u,i): r_{ui}\text{ is observed in training}\}$.
+
+The SGD updates implemented in our code correspond to minimizing the following per-observation regularized squared-error objective:
+\begin{equation}\label{eq:mfobj}
+L=\frac12\sum_{(u,i)\in\Omega_{\text{train}}}\Big[(r_{ui}-\hat r_{ui})^2+\lambda\big(\|p_u\|_2^2+\|q_i\|_2^2+b_u^2+b_i^2\big)\Big].
+\end{equation}
+The first term fits observed ratings, while $\lambda>0$ penalizes large factor and bias magnitudes, reducing the tendency to overfit. Since the regularizer occurs inside the observation-level sum, parameters linked to frequently rated users or movies receive repeated regularization contributions; this convention matters in the fixed-factor derivation below. The global mean is fixed rather than optimized by SGD.
+
+\subsection{Fixed-factor subproblem and normal equations}\label{sec:fixed}
+The project brief requests a derivation of the subproblem obtained by fixing one factor matrix, even though we ultimately optimize by SGD. Fix all movie vectors $q_i$, biases $b_u,b_i$ and $\mu$, and consider one user $u$. Let $\Omega_u=\{i:(u,i)\in\Omega_{\text{train}}\}$, with $s_u=|\Omega_u|$. Locally enumerate the user's observed movies by $j=1,\dots,s_u$, with global movie IDs $i_j$, and abbreviate their fixed factor vectors as $q_j=q_{i_j}$. Then define
+\begin{equation}
+Q_u=\begin{bmatrix}q_1^\top\\ \vdots\\ q_{s_u}^\top\end{bmatrix}\in\R^{s_u\times k},\qquad (y_u)_j=r_{u,i_j}-\mu-b_u-b_{i_j}.
+\end{equation}
+Holding the other parameters fixed removes their constant regularization terms. The optimization over $p_u$ is
+\begin{equation}\label{eq:ridge}
+\min_{p_u\in\R^k}\ \frac12\|y_u-Q_up_u\|_2^2+\frac{\lambda s_u}{2}\|p_u\|_2^2 .
+\end{equation}
+This is ridge-regularized least squares. The factor $s_u$ arises because $\|p_u\|_2^2$ appears once for each training observation of user $u$. Using $\nabla_{p_u}\frac12\|y_u-Q_up_u\|_2^2=Q_u^\top(Q_up_u-y_u)$, differentiation and stationarity give $\nabla_{p_u}L_u=Q_u^\top(Q_up_u-y_u)+\lambda s_up_u=0$, hence the regularized normal equations
+\begin{equation}\label{eq:normal}
+(Q_u^\top Q_u+\lambda s_uI_k)\,p_u=Q_u^\top y_u .
+\end{equation}
+For $s_u>0$ and $\lambda>0$, the coefficient matrix is symmetric positive definite: for any nonzero $z$, $z^\top(Q_u^\top Q_u+\lambda s_uI_k)z=\|Q_uz\|_2^2+\lambda s_u\|z\|_2^2>0$. Thus the user subproblem has a unique minimizer. The movie subproblem (fixed $U$) is symmetric, with $P_i\in\R^{s_i\times k}$ stacking the vectors $p_u^\top$ of the users who rated movie $i$. An alternating least-squares (ALS) method would repeatedly solve corresponding user- and movie-factor systems; in our implementation these systems are derived and used for verification and conditioning analysis (verification in \hyperref[sec:m3]{M3} and difficult case in \hyperref[sec:m4]{M4}), not as the training algorithm.
+
+\subsection{SGD algorithm and practical choices}
+We implemented the factor fitting in NumPy. With random seed 42, the entries of $U$ and $V$ are initialized independently from $\mathcal N(0,0.1^2)$, the biases from zero, and $\mu$ from the training mean. Each epoch visits the observed training ratings once in shuffled order. For an observation $(u,i,r_{ui})$, define the unclipped prediction error $e_{ui}=r_{ui}-(\mu+b_u+b_i+p_u^\top q_i)$. Writing $\eta$ for the learning rate, the updates are
+\begin{equation}
+p_u\leftarrow p_u+\eta(e_{ui}q_i-\lambda p_u),\quad q_i\leftarrow q_i+\eta(e_{ui}p_u-\lambda q_i),\quad
+b_u\leftarrow b_u+\eta(e_{ui}-\lambda b_u),\quad b_i\leftarrow b_i+\eta(e_{ui}-\lambda b_i).
+\end{equation}
+Both factor updates use copies of the pre-update vectors, ensuring that the stochastic gradient is evaluated at one consistent parameter state. SGD acts only on observed entries and avoids repeatedly solving the $k\times k$ linear systems of ALS. Its factor-update cost is $O(|\Omega_{\text{train}}|k)$ per epoch, with $O((m+n)k)$ storage for the latent vectors (in addition to biases, rating data and evaluation work).
+
+After each epoch, we compute the training and validation RMSE of Eq.~\eqref{eq:rmse} on the clipped predictions $\hat r^{\text{clip}}_{ui}=\min(5,\max(1,\hat r_{ui}))$. Training RMSE diagnoses fit, whereas validation RMSE measures performance on held-out observations and is used for model selection. Unknown users or movies have no learned latent interaction; prediction falls back to the available biases and training mean. Importantly, the reported RMSE excludes the regularization penalty and clips predictions, unlike the training loss in Eq.~\eqref{eq:mfobj}.
+
+\subsection{Verification on a small synthetic example}\label{sec:verif}
+Before using MovieLens, we checked the implementation on a problem with a known answer. We generated a synthetic $60\times50$ matrix $R=3+b^{\text{user}}\mathbf 1^\top+\mathbf 1 (b^{\text{item}})^\top+UV^\top$ of exact rank-3 interaction, observed 60\% of its entries (1{,}822) with Gaussian noise of standard deviation 0.1, and fitted our SGD class with $k=3$ (80/20 split of the observed entries, 300 epochs). The RMSE on the \emph{unobserved} entries, measured against the noise-free ground truth, is 0.089, i.e.\ at the noise level and far below the standard deviation of the true entries (0.485): the model recovers the missing part of a genuinely low-rank matrix. We also verified the derivation of the fixed-factor subproblem: for every user, the solution of the normal equations~\eqref{eq:normal} agrees with an independent least-squares solve of the equivalent augmented system $\big[\begin{smallmatrix}Q_u\\ \sqrt{\lambda s_u}I_k\end{smallmatrix}\big]p_u\approx\big[\begin{smallmatrix}y_u\\ 0\end{smallmatrix}\big]$ to a maximum relative difference of $1.3\cdot10^{-15}$, i.e.\ machine precision.
+
+% ==========================================================
+\section{Hyperparameter optimization}\label{sec:m4}
+% ==========================================================
+
+\subsection{Experimental protocol}
+We use the observation-level split of \hyperref[sec:m1]{M1} (80{,}000 training, 10{,}000 validation and 10{,}000 test ratings, stratified by user); the test set remains reserved for the final evaluation in \hyperref[sec:m5]{M5}. We performed an exhaustive grid search over latent rank $k$, regularization $\lambda$ and learning rate $\eta$, using the ranges in Table~\ref{tab:grid}. Each of the $4\cdot3\cdot3=36$ candidate configurations was trained for 50 epochs with the same seed. At each epoch, we recorded training and validation RMSE and kept a copy of the parameters achieving the smallest validation error. Every run completed its 50 epochs; therefore this is best-checkpoint selection, not stopping training early.
+
+\begin{table}[h]
+\centering\small
+\begin{minipage}{0.42\textwidth}\centering\setlength{\tabcolsep}{4pt}
+\begin{tabular}{ll}
+\toprule
+\rowcolor{headgray}Parameter & Tested values\\
+\midrule
+Latent rank $k$ & 5, 10, 20, 30\\
+Regularization $\lambda$ & 0.05, 0.10, 0.20\\
+Learning rate $\eta$ & 0.005, 0.010, 0.020\\
+Max.\ epochs per model & 50\\
+Random seed & 42\\
+\bottomrule
+\end{tabular}
+\caption{Grid-search setup.}\label{tab:grid}
+\end{minipage}\hfill
+\begin{minipage}{0.56\textwidth}\centering\setlength{\tabcolsep}{4pt}
+\begin{tabular}{ccccc}
+\toprule
+\rowcolor{headgray}$k$ & $\lambda$ & $\eta$ & Best epoch & Validation RMSE\\
+\midrule
+\best{20} & \best{0.10} & \best{0.010} & \best{48} & \best{0.9131}\\
+20 & 0.10 & 0.020 & 25 & 0.9137\\
+30 & 0.10 & 0.010 & 40 & 0.9148\\
+30 & 0.10 & 0.020 & 25 & 0.9161\\
+10 & 0.10 & 0.010 & 43 & 0.9173\\
+\bottomrule
+\end{tabular}
+\caption{Five best grid-search configurations, ranked by minimum validation RMSE.}\label{tab:top5}
+\end{minipage}
+\end{table}
+
+\subsection{Model selection results}
+The top five configurations from the 36-run search are shown in Table~\ref{tab:top5}. The selected model has $k=20$, $\lambda=0.10$, $\eta=0.010$, and its best validation checkpoint occurs at epoch 48, with $\mathrm{RMSE}_{\text{val}}=0.9131$. These results suggest a balance between expressiveness and regularization within the tested grid: increasing rank from 20 to 30 did not improve the best observed validation RMSE, and all five top configurations used $\lambda=0.10$. For $k=20$, $\lambda=0.10$, the larger learning rate 0.020 attained its minimum earlier (epoch 25), but at a slightly worse RMSE of 0.9137. The difference of 0.0006 is small; because selection used one random seed and one split, we do not claim that it is statistically robust.
+
+\subsection{Convergence and interpretation}
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.56\textwidth]{convergence.png}
+\caption{Training and validation RMSE over 50 epochs for the selected SGD model ($k=20$, $\lambda=0.10$, $\eta=0.010$). Dashed line: the best validation epoch, 48.}\label{fig:conv}
+\end{figure}
+Figure~\ref{fig:conv} shows that the training RMSE falls from 0.9652 at epoch 1 to 0.7464 at epoch 50, while validation RMSE improves from 0.9855 to a minimum of 0.9131 at epoch 48. At that checkpoint, training RMSE is 0.7514. Continuing for two epochs reduces training RMSE to 0.7464, but validation RMSE rises slightly to 0.9141. The widening train--validation gap indicates progressively closer fitting of training observations without comparable gains on held-out ratings; this is consistent with increasing overfitting pressure, not by itself proof of a specific failure mechanism. Selecting the best validation checkpoint instead of the final iteration preserves the best observed generalization in the search. The final test-set prediction and Top-$N$ ranking assessment belongs to \hyperref[sec:m5]{M5}, rather than to this model-selection stage.
+
+\subsection{Comparison with zero-filled truncated SVD}
+The project brief explicitly requests comparison with a naive rank-$k$ approximation of a matrix in which missing ratings are replaced by zero. Let $R_0\in\R^{m\times n}$ be constructed from training observations only, setting all unobserved entries to 0. By the Eckart--Young theorem, the minimizer of Eq.~\eqref{eq:zerofill} is the truncated SVD
+\begin{equation}
+X_k=\arg\min_{\operatorname{rank}(X)\le k}\|R_0-X\|_F^2=P_k\Sigma_kW_k^\top,
+\end{equation}
+where $P_k,\Sigma_k,W_k$ contain the leading $k$ singular triplets. Unlike the observed-only SGD objective in Eq.~\eqref{eq:mfobj}, this objective also penalizes nonzero predictions on missing entries, even though these are unknown rather than genuine zero ratings.
+
+For this experiment, we constructed $R_0$ from the 80{,}000 training ratings and used SciPy's sparse truncated SVD routine (\code{scipy.sparse.linalg.svds}) to obtain the leading singular triplets; no validation or test ratings were used in factorization. We evaluated each rank on the same 9{,}989 warm-start validation observations (known user and known movie in training), applying the same $[1,5]$ clipping as SGD. The 11 validation observations involving a movie absent from training (Table~\ref{tab:coldstart}) were excluded from both methods for this direct comparison.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{lcccc|c}
+\toprule
+\rowcolor{headgray}& \multicolumn{4}{c|}{Zero-filled truncated SVD} & Observed-only biased SGD\\
+\rowcolor{headgray}Rank $k$ & 5 & 10 & 20 & 30 & 20\\
+\midrule
+Validation RMSE & 2.4222 & 2.3602 & 2.3771 & 2.4252 & \best{0.9126}\\
+\bottomrule
+\end{tabular}
+\caption{Warm-start validation RMSE for naive zero-filled SVD and the selected observed-only SGD model (smaller is better).}\label{tab:svd}
+\end{table}
+
+At the common rank $k=20$, SGD reduces validation RMSE from 2.3771 to 0.9126, a relative reduction of approximately 61.6\% (or 1.4645 rating points in RMSE). The lowest RMSE among the tested SVD ranks occurs at $k=10$, not $k=30$: increasing approximation rank is not guaranteed to improve prediction on unobserved ratings. These results are consistent with the mismatch between zero-filled reconstruction and held-out rating prediction. The comparison is intentionally a naive SVD benchmark: the SGD model additionally learns regularized user and item biases, so the results must not be interpreted as showing that all SVD-based recommendation methods are inferior. For context, the SGD validation RMSE on all 10{,}000 observations is 0.9131; the comparable warm-start value is 0.9126.
+
+\subsection{Difficult case: ill-conditioning of the fixed-factor subproblems}\label{sec:difficult}
+The normal equations~\eqref{eq:normal} expose a difficulty specific to sparse rating data. $Q_u^\top Q_u$ has rank at most $\min(s_u,k)$, so whenever a user or a movie has fewer training ratings than latent factors ($s<k$), the unregularized subproblem is singular and its solution is not identifiable; even when $s\ge k$, nearly collinear factor vectors can make it ill-conditioned. With regularization, the eigenvalues of $Q_u^\top Q_u+\lambda s_uI_k$ are $\sigma_j(Q_u)^2+\lambda s_u$, so
+\begin{equation}
+\kappa_2\big(Q_u^\top Q_u+\lambda s_uI_k\big)=\frac{\sigma_{\max}(Q_u)^2+\lambda s_u}{\sigma_{\min}(Q_u)^2+\lambda s_u}\le 1+\frac{\sigma_{\max}(Q_u)^2}{\lambda s_u}.
+\end{equation}
+We computed both condition numbers for every user subproblem (fixed $V$) and every movie subproblem (fixed $U$) of the selected model (Table~\ref{tab:cond}). In MovieLens, 121 of 943 users have $s_u<20$ in training (minimum 16), and 789 of 1{,}656 movies have $s_i<20$ (minimum 1).
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{llrcccc}
+\toprule
+\rowcolor{headgray}Subproblem & Group & Count & \multicolumn{2}{c}{$\kappa_2(Q^\top Q)$: median / max} & \multicolumn{2}{c}{$\kappa_2(Q^\top Q+\lambda sI)$: median / max}\\
+\midrule
+User ($V$ fixed) & $s_u<k$ & 121 & $1.5\cdot10^{17}$ & $1.6\cdot10^{19}$ & 3.74 & 5.32\\
+User ($V$ fixed) & $s_u\ge k$ & 822 & 35.1 & $8.3\cdot10^{4}$ & 2.67 & 4.43\\
+Movie ($U$ fixed) & $s_i<k$ & 789 & $2.1\cdot10^{18}$ & $3.5\cdot10^{22}$ & 5.47 & 34.4\\
+Movie ($U$ fixed) & $s_i\ge k$ & 867 & 40.8 & $3.1\cdot10^{6}$ & 2.68 & 5.27\\
+\bottomrule
+\end{tabular}
+\caption{Condition numbers $\kappa_2$ of the fixed-factor subproblems for the selected model ($k=20$, $\lambda=0.1$): unregularized ($Q^\top Q$) vs.\ regularized ($Q^\top Q+\lambda sI$). Values of order $10^{16}$ or larger mean numerically singular.}\label{tab:cond}
+\end{table}
+
+Without regularization, the subproblems of all users and movies with $s<k$ are numerically singular (condition numbers beyond $1/\varepsilon_{\text{mach}}\approx4.5\cdot10^{15}$), and even some well-sampled movies reach $\kappa_2\approx3\cdot10^{6}$. The term $\lambda sI$ reduces every condition number below 35, which is what makes the alternating subproblems uniquely solvable and the SGD fit stable. The difficulty is concentrated on rarely rated movies---almost half of the catalog---the same long tail that drives the cold-start and popularity effects analyzed in \hyperref[sec:m6]{M6}.
+
+% ==========================================================
+\section{Rating prediction, Top-$N$ ranking and scalability}\label{sec:m5}
+% ==========================================================
+
+The grid search on the validation set selected the configuration $k=20$, $\lambda=0.1$, $\eta=0.01$, with the best validation RMSE (0.9131) at epoch 48. Since these choices were made on the validation set, this value may be slightly optimistic. In this section we evaluate the model on the test set (10{,}000 ratings), which was never used for training or model selection, and compare it with the \hyperref[sec:m2]{M2} baselines.
+
+\subsection{Evaluation protocol}
+We evaluate two tasks: predicting ratings and building a list of recommendations.
+
+\paragraph{Rating prediction} For each of the test ratings, we compare the prediction $\hat r_{ui}$ with the true rating $r_{ui}$, using the same metrics as in \hyperref[sec:m2]{M2} (RMSE, MAE, $R^2$, Accuracy, Within\_1). RMSE remains the main metric, because it is the quantity minimized in training and used for model selection. The 17 test ratings of movies absent from training are discussed in \hyperref[sec:m6]{M6}.
+
+\paragraph{Top-$N$ ranking} A real recommender must choose which unseen movies to suggest. For each user, the candidates are the movies of the training catalog that the user has not rated in training or validation. The model scores all candidates and recommends the 10 with the highest score. A movie is relevant if the user rated it at least 4 in the test set. Let $L_u$ be the list of 10 movies recommended to user $u$, $\mathcal R_u$ the set of relevant movies of $u$, and $\mathcal U$ the set of users with at least one relevant movie. Then
+\begin{equation}
+\mathrm{Recall@10}=\frac{1}{|\mathcal U|}\sum_{u\in\mathcal U}\frac{|L_u\cap\mathcal R_u|}{|\mathcal R_u|},\qquad
+\mathrm{HitRate@10}=\frac{\big|\{u\in\mathcal U:|L_u\cap\mathcal R_u|\ge1\}\big|}{|\mathcal U|}.
+\end{equation}
+Recall@10 is the average fraction of relevant movies that the list finds; HitRate@10 is the fraction of users who receive at least one relevant movie. A candidate that is not in the test set is not necessarily a movie the user would dislike: we simply do not know. Both metrics are therefore pessimistic, and are mainly useful to compare models.
+
+\subsection{Rating prediction results}
+\begin{table}[h]
+\centering\small
+\begin{tabular}{lccccc}
+\toprule
+\rowcolor{headgray}Model & RMSE & MAE & $R^2$ & Accuracy & Within\_1\\
+\midrule
+Matrix factorization (SGD) & \best{0.9134} & \best{0.7226} & \best{0.3562} & \best{0.4226} & \best{0.9005}\\
+User-item bias (regularized) & 0.9458 & 0.7511 & 0.3097 & 0.4006 & 0.8914\\
+Sequential bias & 0.9488 & 0.7507 & 0.3053 & 0.4052 & 0.8900\\
+Item mean & 1.0321 & 0.8273 & 0.1781 & 0.3595 & 0.8606\\
+User mean & 1.0476 & 0.8430 & 0.1531 & 0.3574 & 0.8562\\
+Global mean & 1.1384 & 0.9582 & 0.0000 & 0.3343 & 0.8201\\
+\bottomrule
+\end{tabular}
+\caption{Rating prediction on the test set. Highlighted: best value of each metric.}\label{tab:test}
+\end{table}
+
+Matrix factorization is the best model on all metrics (Table~\ref{tab:test}). Compared with the best baseline (user-item bias), it lowers RMSE by 3.4\% and MAE by 3.8\%, and raises $R^2$ by almost 5 percentage points. Most of the improvement over the global mean comes from the biases (RMSE $-0.19$). The interaction term $p_u^\top q_i$ adds a smaller improvement ($-0.03$), but it is the only part that personalizes the prediction. Test and validation RMSE are almost identical for both models (0.9134 vs 0.9131 for matrix factorization, 0.9458 vs 0.9463 for the baseline), so model selection shows no sign of optimism.
+
+\subsection{Top-$N$ ranking results}
+Of the 10{,}000 test ratings, 5{,}534 are relevant (rating $\ge4$). We exclude 2 of them, because they involve movies absent from training, which the model could never recommend. The remaining 5{,}532 relevant ratings belong to 892 users; the other 51 users have none and are not included in the metrics.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{lccc|cc}
+\toprule
+\rowcolor{headgray}Model & Train RMSE & Val.\ RMSE & Test RMSE & Recall@10 & HitRate@10\\
+\midrule
+Matrix factorization (SGD) & \best{0.7514} & \best{0.9131} & \best{0.9134} & 0.0417 & 0.2096\\
+User-item bias (regularized) & 0.9207 & 0.9463 & 0.9458 & \best{0.0576} & \best{0.2848}\\
+\bottomrule
+\end{tabular}
+\caption{Reconstruction error on observed ratings and Top-10 ranking quality on the test set (relevant movie: test rating $\ge4$). The best model changes between the two groups of metrics.}\label{tab:rank}
+\end{table}
+
+With matrix factorization, on average 4.2\% of a user's relevant movies appear in their list, and 21\% of users find at least one. These values look low, but each user has about 6 relevant movies among about 1{,}500 candidates, and only 10 can be recommended. A random choice would reach a Recall below 1\% and a HitRate of about 4\%, so both models perform much better than chance. In the ranking task, however, the result is reversed: the bias baseline performs better, with 5.8\% Recall and 28\% HitRate (Table~\ref{tab:rank}).
+
+\subsection{Reconstruction error and recommendation quality}
+Matrix factorization has the lower error on training, validation and test ratings, but gives worse recommendations (Table~\ref{tab:rank}). A lower reconstruction error on observed ratings therefore does not necessarily lead to better recommendations. Three reasons explain this result.
+\begin{enumerate}
+\item \textbf{The bias baseline is not personalized.} In $\hat r_{ui}=\mu+b_u+b_i$, the term $b_u$ is the same for all candidates of user $u$, so it does not change the ranking. Every user therefore receives the same global ranking by $b_i$, without the movies already rated. With $\lambda_b=10$, movies with few ratings are pulled towards zero, so the top of this ranking contains movies that are both well rated and widely watched. Relevant test ratings are concentrated on exactly these movies, so this simple strategy is hard to beat.
+\item \textbf{The two metrics look at different parts of the matrix.} RMSE uses only observed ratings, that is, movies the user chose to watch. Ranking needs a score for every unseen movie, where the model was never trained or evaluated. These missing entries are not random, so a model can be accurate on the observed entries and still be unreliable on the missing ones.
+\item \textbf{Matrix factorization fits the training data much more closely.} It has about 54{,}600 parameters against about 2{,}600 for the baseline, and its gap between training and test RMSE is 0.16, against 0.03. In SGD a movie is regularized only when one of its ratings is processed. Movies with few ratings are therefore weakly regularized and could receive extreme scores. In \hyperref[sec:m6]{M6} we test whether this pushes them into the recommendation lists.
+\end{enumerate}
+
+\subsection{Runtime and memory}
+\begin{table}[h]
+\centering\small
+\begin{tabular}{lrcccccc}
+\toprule
+\rowcolor{headgray}& & \multicolumn{4}{c}{Training time} & Model memory & Data memory\\
+\rowcolor{headgray}Fraction & Ratings & $k=5$ & $k=10$ & $k=20$ & $k=30$ & ($k=5\to30$) & \\
+\midrule
+25\% & 20{,}000 & \best{1.42 s} & 1.44 s & 1.42 s & 1.49 s & 0.11 $\to$ 0.56 & 0.76\\
+50\% & 40{,}000 & \best{2.82 s} & 2.88 s & 2.86 s & 3.09 s & 0.11 $\to$ 0.59 & 1.53\\
+100\% & 80{,}000 & \best{5.77 s} & 5.79 s & 5.89 s & 5.95 s & 0.12 $\to$ 0.61 & 3.05\\
+\bottomrule
+\end{tabular}
+\caption{Training time (5 epochs, minimum of three interleaved runs) and memory usage (MiB) for different ranks and training-set sizes. Highlighted: the times with $k=5$ discussed in the text.}\label{tab:bench}
+\end{table}
+
+\paragraph{Time} One SGD epoch processes each training rating once, at a cost proportional to $k$, so the cost is $O(|\Omega|\cdot k)$. Training time indeed grows linearly with the data (Table~\ref{tab:bench}): with $k=5$ it goes from 1.42 s to 2.82 s to 5.77 s as the data doubles. The rank has a much smaller effect: from $k=5$ to $k=30$ the time increases by only 3--10\%, so the lines in Figure~\ref{fig:bench}(a) almost overlap. The reason is that each rating is processed in a Python loop, whose fixed cost is much larger than a dot product of length 30. The effect of $k$ would become visible only with much larger ranks or compiled code.
+
+\paragraph{Memory} The model stores $(m+n)(k+1)$ numbers of 8 bytes, so its memory grows linearly with $k$: from 0.12 MiB ($k=5$) to 0.61 MiB ($k=30$) on the full training set. In all configurations it is smaller than the training data. This is the advantage of the low-rank representation: the full $943\times1{,}656$ matrix would have about 1.6 million cells (about 11.9 MiB), while the model stores at most about 80{,}000 numbers. On MovieLens 100K time and memory are negligible, but on larger datasets the linear cost in the number of ratings would become the limiting factor.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.76\textwidth]{benchmark_scaling.png}
+\caption{SGD training time (a) and memory usage (b) on MovieLens 100K for different ranks $k$ and training-set sizes (5 epochs, minimum of three interleaved runs).}\label{fig:bench}
+\end{figure}
+
+% ==========================================================
+\section{Popularity bias, cold start and latent factors}\label{sec:m6}
+% ==========================================================
+
+In \hyperref[sec:m5]{M5}, matrix factorization predicted ratings better but recommended worse than the bias baseline. To understand why, we study three aspects of the models: popularity bias, cold-start behaviour, and the interpretation of the latent factors.
+
+\subsection{Popularity bias}
+For each user we build the Top-10 list as in \hyperref[sec:m5]{M5}, and we measure the popularity of each recommended movie as its number of training ratings. We also compute the share of recommendations that come from the 166 most-rated movies (the top 10\% of the catalog), and the catalog coverage, that is, the fraction of movies recommended to at least one user.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{lccccc}
+\toprule
+\rowcolor{headgray}Model & Mean pop. & Median pop. & Top-10\% share & Unique movies & Coverage\\
+\midrule
+Matrix factorization (SGD) & 105.3 & 83 & \best{37.0\%} & \best{268} & \best{16.2\%}\\
+User-item bias (regularized) & 178.3 & 166 & 68.5\% & 53 & 3.2\%\\
+\bottomrule
+\end{tabular}
+\caption{Popularity and diversity of the Top-10 recommendations (popularity = number of training ratings; training catalog of 1{,}656 movies).}\label{tab:pop}
+\end{table}
+
+The bias baseline is strongly concentrated on popular movies: 68.5\% of its recommendations come from the top 10\%, and across all 943 users it recommends only 53 different movies (3.2\% of the catalog). This confirms that it gives almost the same list to everyone. Matrix factorization is much more diverse: only 37\% of its recommendations come from the top 10\%, and it recommends 268 different movies, five times more (Table~\ref{tab:pop}, Figure~\ref{fig:pop}).
+
+Its recommendations, however, are not obscure movies. Their median popularity is 83 ratings, well above the catalog average of about 48. The gap with the typical movie is even larger, because the distribution is skewed and most movies have fewer ratings than the average. The model therefore moves part of its recommendations from the most popular movies to moderately popular ones. The hypothesis of \hyperref[sec:m5]{M5} is not confirmed: weakly regularized movies with few ratings do not end up in the lists. The lower Recall and HitRate come instead from this diversification, because relevant test ratings are concentrated on popular movies. The two models therefore represent a trade-off between ranking accuracy and diversity.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.6\textwidth]{popularity_bias.png}
+\caption{Popularity bias of the Top-10 recommendations: (a) share of recommendations coming from the 10\% most-rated movies; (b) fraction of the training catalog recommended to at least one user.}\label{fig:pop}
+\end{figure}
+
+\subsection{Cold start}
+A cold-start case is a test pair whose user or movie does not appear in training. Its latent vector does not exist, so $p_u^\top q_i$ cannot be computed, and both models fall back to the remaining terms (Table~\ref{tab:fallback}). We first check this on four artificial pairs.
+
+\begin{table}[h]
+\centering\small
+\begin{minipage}{0.55\textwidth}\centering
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{llcc}
+\toprule
+\rowcolor{headgray}Case & Prediction used & SGD & Bias\\
+\midrule
+Known u. / known m. & $\mu+b_u+b_i\,(+p_u^\top q_i)$ & 4.15 & 4.07\\
+New u. / known m. & $\mu+b_i$ & 3.76 & 4.00\\
+Known u. / new m. & $\mu+b_u$ & 3.63 & 3.60\\
+New u. / new m. & $\mu$ & \best{3.53} & \best{3.53}\\
+\bottomrule
+\end{tabular}
+\caption{Fallback predictions for artificial cold-start pairs (user 189, movie 179; new user 944, new movie 1683).}\label{tab:fallback}
+\end{minipage}\hfill
+\begin{minipage}{0.43\textwidth}\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lccc}
+\toprule
+Case & Ratings & SGD & Bias\\[-1pt]
+\midrule
+Known u. / known m. & 9{,}983 & 0.9125 & 0.9452\\
+New u. / known m. & 0 & -- & --\\
+Known u. / new m. & \best{17} & \best{1.3160} & \best{1.2239}\\
+New u. / new m. & 0 & -- & --\\
+\bottomrule
+\end{tabular}
+\caption{Test RMSE by cold-start case.}\label{tab:coldtest}
+\end{minipage}
+\end{table}
+
+When both are new, the two models give the same prediction, the global mean $\mu$. In the other cases the predictions differ because the biases differ. In matrix factorization, part of the user and movie effects is absorbed by the latent factors; in the baseline, the biases must explain the ratings alone.
+
+In our test set cold start is almost absent (Table~\ref{tab:coldtest}). There are no new users, because the split is stratified by user, and only 17 ratings (0.17\%) involve new movies, so their effect on \hyperref[sec:m5]{M5} is negligible. On these ratings both models are much less accurate: their RMSE is 1.22--1.32, against 0.91--0.95 on known pairs, because no information about the movie is available. A possible reason is that movies with no training ratings are rarely watched and often rated below average, so $\mu+b_u$ overestimates them. The baseline is slightly better here, but 17 ratings are too few for a reliable conclusion. More generally, a model based only on ratings cannot personalize predictions for new users or movies, and can only fall back to means. Handling real cold start would require extra information, such as movie genres or user demographics, or a few initial ratings from new users.
+
+\subsection{Latent factors}
+Each movie is represented by a vector $q_i$ of $k=20$ latent dimensions, hidden features learned from the ratings. Since SGD does not order them by importance, we take the first two (0 and 1) as an example and list the five movies with the highest and lowest values on each, with their genres. We do not expect these dimensions to match genres, for two reasons:
+\begin{enumerate}
+\item The model never sees the genres: it only learns to predict ratings. Each factor therefore captures any pattern that helps predict them, and this pattern does not have to be a genre.
+\item The factors are not unique. If we rotate both $U$ and $V$ with the same orthogonal matrix $Z$, the predictions do not change, since $(UZ)(VZ)^\top=UZZ^\top V^\top=UV^\top$. The regularization penalty does not change either, because a rotation keeps the length of each row. So the model fixes the space spanned by the factors, but not the individual axes: a different random initialization could give different dimensions with the same accuracy. For this reason, a single dimension should not be interpreted on its own.
+\end{enumerate}
+
+\begin{table}[h]
+\centering\footnotesize
+\setlength{\tabcolsep}{4pt}
+\resizebox{\textwidth}{!}{\begin{tabular}{llll@{\hspace{14pt}}llll}
+\toprule
+\rowcolor{headgray}\multicolumn{4}{c}{Dimension 0} & \multicolumn{4}{c}{Dimension 1}\\
+\cmidrule(r){1-4}\cmidrule(l){5-8}
+\rowcolor{headgray}& Movie & Genres & Value & & Movie & Genres & Value\\
+\midrule
+\multirow{5}{*}{\rotatebox{90}{highest}}
+& I Know What You Did Last Summer (1997) & Hor., Myst., Thr. & 0.670 & \multirow{5}{*}{\rotatebox{90}{highest}} & George of the Jungle (1997) & Child., Com. & 0.579\\
+& The Postman (1997) & Drama & 0.646 & & Jackie Brown (1997) & Crime, Drama & 0.505\\
+& The Preacher's Wife (1996) & Drama & 0.636 & & The Truman Show (1998) & Drama & 0.502\\
+& Dirty Dancing (1987) & Mus., Rom. & 0.595 & & Species (1995) & Sci-Fi & 0.499\\
+& The Women (1939) & Comedy & 0.565 & & Timecop (1994) & Act., Sci-Fi & 0.471\\
+\midrule
+\multirow{5}{*}{\rotatebox{90}{lowest}}
+& Spice World (1997) & Com., Mus. & $-0.760$ & \multirow{5}{*}{\rotatebox{90}{lowest}} & Interview with the Vampire (1994) & Drama, Hor. & $-0.646$\\
+& Shooting Fish (1997) & Romance & $-0.710$ & & Serial Mom (1994) & Com., Crime, Hor. & $-0.523$\\
+& Mystery Science Theater 3000 (1996) & Com., Sci-Fi & $-0.678$ & & Gone Fishin' (1997) & Comedy & $-0.501$\\
+& Spawn (1997) & Act., Adv., SF, Thr. & $-0.638$ & & Mallrats (1995) & Comedy & $-0.481$\\
+& Fierce Creatures (1997) & Comedy & $-0.567$ & & The Wedding Singer (1998) & Com., Rom. & $-0.478$\\
+\bottomrule
+\end{tabular}}
+\caption{Movies with the highest and lowest values on latent dimensions 0 and 1.}\label{tab:latent}
+\end{table}
+
+The results confirm this. Neither dimension corresponds to a genre (Table~\ref{tab:latent}): both extremes mix comedies, dramas, horror and science fiction. Dimension 0 may suggest a weak contrast between mainstream dramas and romances on one side and ironic or cult comedies on the other, but this reading is uncertain and does not apply to dimension 1.
+
+% ==========================================================
+\section*{Conclusion}
+% ==========================================================
+More than 93\% of the MovieLens 100K rating matrix is empty, so a recommender must learn from a few observed ratings and treat the missing ones as unknown, not as zeros. The baselines showed that most of the predictable signal comes from simple effects: how generously a user rates, and how well a movie is rated in general. Low-rank matrix factorization, trained with SGD on the observed entries only, adds the interaction between users and movies and gives the lowest test error (RMSE 0.913 against 0.946 for the best baseline), with no sign of optimism from model selection. Regularization is not only a guard against overfitting: it is what makes the fixed-factor subproblems of the many rarely rated movies well posed.
+
+This advantage disappears in recommendation. In the Top-10 task the bias baseline wins (HitRate 28\% against 21\%), because it recommends the same popular, well-rated movies to everyone, and these are exactly the movies users most often rate highly in the test set. Matrix factorization produces more personalized lists, five times more diverse, but this protocol penalizes it.
+
+The guiding question of the project was: \emph{``Does a lower reconstruction error on observed ratings necessarily produce better recommendations for unseen items?''} Our answer is negative. Reconstruction error measures accuracy on the observed entries, while recommending depends on how the model scores the missing ones, and these are not missing at random. Both models also share the limits of rating-only methods: they cannot personalize for new users or movies, and their latent factors have no reliable interpretation. A recommender should therefore be evaluated on the task it is built for, ranking unseen items, and not only on how well it predicts the ratings we already observe.
+
+% ==========================================================
+\section*{Reproducibility}
+% ==========================================================
+{\sloppy All code and the MovieLens 100K data are in the public repository~\cite{repo}. Every table and figure is regenerated by a script: \code{python M1\_M2.py} (Tables~\ref{tab:sparsity}--\ref{tab:baselines}), \code{python M3\_M4.py [-{}-evaluate] [-{}-compare-svd]} (Tables~\ref{tab:grid}--\ref{tab:svd}, Figure~\ref{fig:conv}), \code{python difficult\_case.py} (verification in \hyperref[sec:m3]{M3}, Table~\ref{tab:cond}), \code{python M5.py [-{}-benchmark]} (Tables~\ref{tab:test}--\ref{tab:bench}, Figure~\ref{fig:bench}) and \code{python M6.py} (Tables~\ref{tab:pop}--\ref{tab:latent}, Figure~\ref{fig:pop}). All random operations use seed 42 (seeds 42--46 for the split-stability study). Results were obtained on: a Dell Vostro 3520 laptop with a 12th Gen Intel Core i5-1235U CPU (1.30 GHz) and 8 GB RAM, running 64-bit Windows; Python 3.13~\cite{python}, NumPy 2.5.3~\cite{numpy}, pandas 3.0.6~\cite{pandas}, SciPy 1.18.1~\cite{scipy}, scikit-learn 1.9.1~\cite{sklearn}, Matplotlib 3.11.2~\cite{matplotlib}. Timings in Table~\ref{tab:bench} depend on this hardware; all accuracy figures are deterministic given the seed.\par}
+
+\begin{thebibliography}{99}\footnotesize
+\setlength{\itemsep}{0pt}
+\bibitem{koren} Y. Koren, R. Bell, and C. Volinsky, ``Matrix Factorization Techniques for Recommender Systems,'' \emph{Computer}, 42(8), pp.~30--37, 2009. doi:10.1109/MC.2009.263.
+\bibitem{harper} F. M. Harper and J. A. Konstan, ``The MovieLens Datasets: History and Context,'' \emph{ACM Transactions on Interactive Intelligent Systems}, 5(4), Article 19, 2015. doi:10.1145/2827872.
+\bibitem{candes} E. J. Cand\`es and B. Recht, ``Exact Matrix Completion via Convex Optimization,'' \emph{Foundations of Computational Mathematics}, 9(6), pp.~717--772, 2009. doi:10.1007/s10208-009-9045-5.
+\bibitem{aggarwal} C. C. Aggarwal, \emph{Recommender Systems: The Textbook}, Springer, 2016.
+\bibitem{repo} Project source code, \emph{Movie Recommendation by Low-Rank Factorization}, \url{https://github.com/NicoPaltri/Movie-Recommendation-by-Low-Rank-Factorization}.
+\bibitem{python} Python Software Foundation, \emph{Python Language Reference}, version 3.13, \url{https://www.python.org}.
+\bibitem{numpy} C. R. Harris et al., ``Array programming with NumPy,'' \emph{Nature}, 585, pp.~357--362, 2020. doi:10.1038/s41586-020-2649-2.
+\bibitem{pandas} The pandas development team, \emph{pandas-dev/pandas: Pandas}, Zenodo. doi:10.5281/zenodo.3509134.
+\bibitem{scipy} P. Virtanen et al., ``SciPy 1.0: Fundamental Algorithms for Scientific Computing in Python,'' \emph{Nature Methods}, 17, pp.~261--272, 2020. doi:10.1038/s41592-019-0686-2.
+\bibitem{sklearn} F. Pedregosa et al., ``Scikit-learn: Machine Learning in Python,'' \emph{Journal of Machine Learning Research}, 12, pp.~2825--2830, 2011.
+\bibitem{matplotlib} J. D. Hunter, ``Matplotlib: A 2D Graphics Environment,'' \emph{Computing in Science \& Engineering}, 9(3), pp.~90--95, 2007. doi:10.1109/MCSE.2007.55.
+\end{thebibliography}
+
+\end{document}
